@@ -50,6 +50,7 @@ uint32_t adc_get_result(ADC_HandleTypeDef*);
 uint32_t adc_get_average(ADC_HandleTypeDef*, uint8_t);
 short adc_get_temperature(void);
 */
+HAL_StatusTypeDef adc1_read_internal(uint16_t *temperature_raw, uint16_t *vref_raw);
 
 /* USER CODE END Prototypes */
 

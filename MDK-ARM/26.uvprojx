@@ -405,6 +405,11 @@
               <FilePath>../Src/main.c</FilePath>
             </File>
             <File>
+              <FileName>voltmeter_filter.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>../Src/voltmeter_filter.c</FilePath>
+            </File>
+            <File>
               <FileName>gpio.c</FileName>
               <FileType>1</FileType>
               <FilePath>../Src/gpio.c</FilePath>
