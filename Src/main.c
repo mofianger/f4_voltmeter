@@ -53,8 +53,8 @@ typedef enum
 #define INPUT_SCALE_NUM         99U
 #define INPUT_SCALE_DEN         2623U
 #define INPUT_RANGE_X10MV       1000U
-#define ADC_FILTER_SHIFT        3U
-#define ADC_FAST_STEP_RAW       50U
+#define ADC_FILTER_SHIFT        4U
+#define ADC_FAST_STEP_RAW       8U
 #define VREFINT_MV              1210U
 #define VDDA_MIN_MV             2500U
 #define VDDA_MAX_MV             3600U
@@ -651,12 +651,12 @@ static uint32_t filter_adc_value(uint32_t adc_value)
 
 static uint32_t correct_adc_value(uint32_t adc_value)
 {
-  if (adc_value <= adc_offset_raw)
+  if (adc_offset_raw != 0 && adc_value <= 5)
   {
     return 0U;
   }
 
-  return adc_value - adc_offset_raw + 5;
+  return adc_value;
 }
 
 static uint32_t calc_real_voltage_x10mv(uint32_t adc_voltage_mv)
