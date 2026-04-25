@@ -42,11 +42,31 @@
 #define ADC_FULL_SCALE          4095U
 #define ADC_REF_MV              3300U
 #define ADC_DMA_BUF_LEN         200U
-#define GUI_REFRESH_MS          200U
-#define BAR_X                   30U
-#define BAR_Y                   174U
-#define BAR_WIDTH               260U
-#define BAR_HEIGHT              22U
+#define ADC_SAMPLE_RATE_HZ      1000U
+#define UI_WAVE_SAMPLES         100U
+#define UI_SPECTRUM_BINS        8U
+#define UI_BG                   WHITE
+#define UI_TEXT                 DARKBLUE
+#define UI_MUTED                GRAYBLUE
+#define UI_ACCENT               BLUE
+#define UI_WARN                 RED
+#define UI_GRID                 LGRAY
+#define UI_PANEL                0xEF7D
+#define UI_BAR                  0x3D8E
+#define TOP_H                   30U
+#define BAR_X                   12U
+#define BAR_Y                   61U
+#define BAR_WIDTH               296U
+#define BAR_HEIGHT              12U
+#define WAVE_X                  12U
+#define WAVE_Y                  91U
+#define WAVE_W                  186U
+#define WAVE_H                  86U
+#define SPEC_X                  210U
+#define SPEC_Y                  91U
+#define SPEC_W                  98U
+#define SPEC_H                  86U
+#define INFO_Y                  193U
 
 /* USER CODE END PD */
 
@@ -60,9 +80,10 @@
 /* USER CODE BEGIN PV */
 
 static uint16_t adc2_dma_buf[ADC_DMA_BUF_LEN];
+static uint16_t waveform_buf[UI_WAVE_SAMPLES];
+static uint32_t spectrum_bins[UI_SPECTRUM_BINS];
 static volatile uint8_t adc_dma_half_ready = 0;
 static volatile uint8_t adc_dma_full_ready = 0;
-
 
 /* USER CODE END PV */
 
@@ -73,7 +94,12 @@ void SystemClock_Config(void);
 static void gui_init(void);
 static void gui_update(uint32_t adc_value, uint32_t voltage_mv);
 static void gui_draw_bar(uint32_t voltage_mv);
+static void gui_draw_waveform(uint16_t *samples, uint16_t length);
+static void gui_draw_spectrum(uint32_t *bins, uint8_t bin_count);
+static void gui_draw_info(uint32_t adc_value);
 static void process_adc_block(uint16_t *buffer, uint16_t length);
+static void analyze_spectrum(uint16_t *samples, uint16_t length, uint32_t mean);
+static uint32_t goertzel_power(uint16_t *samples, uint16_t length, uint32_t mean, int32_t coeff_q15);
 
 /* USER CODE END PFP */
 
@@ -118,7 +144,7 @@ int main(void)
   MX_TIM2_Init();
   /* USER CODE BEGIN 2 */
 
-	lcd_init(0);
+	lcd_init(1);
 	gui_init();
 
 	if (HAL_ADC_Start_DMA(&hadc2, (uint32_t *)adc2_dma_buf, ADC_DMA_BUF_LEN) != HAL_OK)
@@ -204,47 +230,53 @@ void SystemClock_Config(void)
 
 static void gui_init(void)
 {
-  g_back_color = WHITE;
-  lcd_clear(WHITE);
+  g_back_color = UI_BG;
+  lcd_clear(UI_BG);
 
-  lcd_fill(0, 0, lcddev.width - 1, 38, DARKBLUE);
-  lcd_show_string(18, 11, 220, 16, 16, "STM32F407 ADC2 Voltmeter", WHITE);
+  lcd_fill(0, 0, lcddev.width - 1, TOP_H - 1, DARKBLUE);
+  lcd_show_string(10, 8, 160, 16, 16, "ADC2 Voltage Monitor", WHITE);
+  lcd_show_string(238, 8, 72, 16, 16, "1kSa/s", WHITE);
 
-  lcd_draw_rectangle(18, 52, lcddev.width - 19, 141, LGRAYBLUE);
-  lcd_show_string(30, 66, 78, 16, 16, "Voltage", DARKBLUE);
-  lcd_show_string(236, 104, 24, 32, 32, "V", DARKBLUE);
+  lcd_show_string(12, 39, 60, 16, 16, "Voltage", UI_TEXT);
+  lcd_show_string(12, 77, 90, 12, 12, "Input Range", UI_MUTED);
+  lcd_show_string(BAR_X, BAR_Y + BAR_HEIGHT + 2, 40, 12, 12, "0V", UI_MUTED);
+  lcd_show_string(BAR_X + BAR_WIDTH - 28, BAR_Y + BAR_HEIGHT + 2, 36, 12, 12, "3.3V", UI_MUTED);
+  lcd_draw_rectangle(BAR_X - 1, BAR_Y - 1, BAR_X + BAR_WIDTH, BAR_Y + BAR_HEIGHT, UI_MUTED);
 
-  lcd_show_string(30, 150, 100, 16, 16, "Input range", GRAYBLUE);
-  lcd_show_string(30, 205, 72, 16, 16, "0.00V", GRAYBLUE);
-  lcd_show_string(236, 205, 72, 16, 16, "3.30V", GRAYBLUE);
-  lcd_draw_rectangle(BAR_X - 1, BAR_Y - 1, BAR_X + BAR_WIDTH, BAR_Y + BAR_HEIGHT, GRAYBLUE);
+  lcd_show_string(WAVE_X, WAVE_Y - 16, 74, 12, 12, "Waveform", UI_TEXT);
+  lcd_show_string(SPEC_X, SPEC_Y - 16, 74, 12, 12, "Spectrum", UI_TEXT);
+  lcd_draw_rectangle(WAVE_X - 1, WAVE_Y - 1, WAVE_X + WAVE_W, WAVE_Y + WAVE_H, UI_MUTED);
+  lcd_draw_rectangle(SPEC_X - 1, SPEC_Y - 1, SPEC_X + SPEC_W, SPEC_Y + SPEC_H, UI_MUTED);
 
-  lcd_show_string(30, 235, 80, 16, 16, "ADC raw", DARKBLUE);
-  lcd_show_string(30, 260, 80, 16, 16, "Channel", DARKBLUE);
-  lcd_show_string(134, 260, 80, 16, 16, "ADC2 IN0", BLUE);
-  lcd_show_string(30, 285, 80, 16, 16, "Pin", DARKBLUE);
-  lcd_show_string(134, 285, 48, 16, 16, "PA0", BLUE);
+  lcd_show_string(12, INFO_Y, 64, 12, 12, "ADC raw", UI_MUTED);
+  lcd_show_string(112, INFO_Y, 48, 12, 12, "CH", UI_MUTED);
+  lcd_show_string(174, INFO_Y, 42, 12, 12, "PIN", UI_MUTED);
+  lcd_show_string(235, INFO_Y, 42, 12, 12, "Fs", UI_MUTED);
+  lcd_show_string(112, INFO_Y + 15, 60, 16, 16, "ADC2", UI_ACCENT);
+  lcd_show_string(174, INFO_Y + 15, 40, 16, 16, "PA0", UI_ACCENT);
+  lcd_show_string(235, INFO_Y + 15, 54, 16, 16, "1000", UI_ACCENT);
 }
 
 static void gui_update(uint32_t adc_value, uint32_t voltage_mv)
 {
-  uint16_t voltage_color = voltage_mv > 3000U ? RED : BLUE;
+  uint16_t voltage_color = voltage_mv > 3000U ? UI_WARN : UI_ACCENT;
 
-  lcd_fill(56, 96, 226, 128, WHITE);
-  lcd_show_xnum(56, 96, voltage_mv / 1000U, 1, 32, 0x80, voltage_color);
-  lcd_show_char(72, 96, '.', 32, 0, voltage_color);
-  lcd_show_xnum(88, 96, voltage_mv % 1000U, 3, 32, 0x80, voltage_color);
-
-  lcd_fill(134, 232, 230, 248, WHITE);
-  lcd_show_xnum(134, 232, adc_value, 4, 16, 0x80, BLUE);
+  lcd_fill(83, 35, 185, 58, UI_BG);
+  lcd_show_xnum(83, 35, voltage_mv / 1000U, 1, 24, 0x80, voltage_color);
+  lcd_show_char(95, 35, '.', 24, 0, voltage_color);
+  lcd_show_xnum(107, 35, voltage_mv % 1000U, 3, 24, 0x80, voltage_color);
+  lcd_show_string(148, 39, 18, 16, 16, "V", voltage_color);
 
   gui_draw_bar(voltage_mv);
+  gui_draw_waveform(waveform_buf, UI_WAVE_SAMPLES);
+  gui_draw_spectrum(spectrum_bins, UI_SPECTRUM_BINS);
+  gui_draw_info(adc_value);
 }
 
 static void gui_draw_bar(uint32_t voltage_mv)
 {
   uint16_t fill_width;
-  uint16_t bar_color;
+  uint16_t bar_color = voltage_mv > 3000U ? UI_WARN : UI_BAR;
 
   if (voltage_mv > ADC_REF_MV)
   {
@@ -252,7 +284,6 @@ static void gui_draw_bar(uint32_t voltage_mv)
   }
 
   fill_width = (uint16_t)((voltage_mv * BAR_WIDTH) / ADC_REF_MV);
-  bar_color = voltage_mv > 3000U ? RED : GREEN;
 
   if (fill_width > 0U)
   {
@@ -261,14 +292,83 @@ static void gui_draw_bar(uint32_t voltage_mv)
 
   if (fill_width < BAR_WIDTH)
   {
-    lcd_fill(BAR_X + fill_width, BAR_Y, BAR_X + BAR_WIDTH - 1U, BAR_Y + BAR_HEIGHT - 1U, LGRAY);
+    lcd_fill(BAR_X + fill_width, BAR_Y, BAR_X + BAR_WIDTH - 1U, BAR_Y + BAR_HEIGHT - 1U, UI_PANEL);
   }
 }
 
+static void gui_draw_waveform(uint16_t *samples, uint16_t length)
+{
+  uint16_t i;
+  uint16_t x0;
+  uint16_t y0;
+  uint16_t x1;
+  uint16_t y1;
+
+  lcd_fill(WAVE_X, WAVE_Y, WAVE_X + WAVE_W - 1U, WAVE_Y + WAVE_H - 1U, UI_BG);
+  lcd_draw_hline(WAVE_X, WAVE_Y + WAVE_H / 2U, WAVE_W, UI_GRID);
+  lcd_draw_hline(WAVE_X, WAVE_Y + WAVE_H / 4U, WAVE_W, UI_PANEL);
+  lcd_draw_hline(WAVE_X, WAVE_Y + (WAVE_H * 3U) / 4U, WAVE_W, UI_PANEL);
+
+  if (length < 2U)
+  {
+    return;
+  }
+
+  x0 = WAVE_X;
+  y0 = WAVE_Y + WAVE_H - 1U - (uint16_t)(((uint32_t)samples[0] * (WAVE_H - 2U)) / ADC_FULL_SCALE);
+
+  for (i = 1; i < length; i++)
+  {
+    x1 = WAVE_X + (uint16_t)(((uint32_t)i * (WAVE_W - 1U)) / (length - 1U));
+    y1 = WAVE_Y + WAVE_H - 1U - (uint16_t)(((uint32_t)samples[i] * (WAVE_H - 2U)) / ADC_FULL_SCALE);
+    lcd_draw_line(x0, y0, x1, y1, UI_ACCENT);
+    x0 = x1;
+    y0 = y1;
+  }
+}
+
+static void gui_draw_spectrum(uint32_t *bins, uint8_t bin_count)
+{
+  uint8_t i;
+  uint32_t max_power = 1;
+  uint16_t bar_w;
+  uint16_t x;
+  uint16_t bar_h;
+
+  lcd_fill(SPEC_X, SPEC_Y, SPEC_X + SPEC_W - 1U, SPEC_Y + SPEC_H - 1U, UI_BG);
+  lcd_draw_hline(SPEC_X, SPEC_Y + SPEC_H - 1U, SPEC_W, UI_GRID);
+
+  for (i = 0; i < bin_count; i++)
+  {
+    if (bins[i] > max_power)
+    {
+      max_power = bins[i];
+    }
+  }
+
+  bar_w = (SPEC_W - 12U) / bin_count;
+
+  for (i = 0; i < bin_count; i++)
+  {
+    bar_h = (uint16_t)((bins[i] * (SPEC_H - 8U)) / max_power);
+    if (bar_h > 0U)
+    {
+      x = SPEC_X + 6U + i * bar_w;
+      lcd_fill(x, SPEC_Y + SPEC_H - 1U - bar_h, x + bar_w - 3U, SPEC_Y + SPEC_H - 2U, i == 0U ? UI_WARN : UI_BAR);
+    }
+  }
+}
+
+static void gui_draw_info(uint32_t adc_value)
+{
+  lcd_fill(12, INFO_Y + 15, 74, INFO_Y + 31, UI_BG);
+  lcd_show_xnum(12, INFO_Y + 15, adc_value, 4, 16, 0x80, UI_ACCENT);
+}
 
 static void process_adc_block(uint16_t *buffer, uint16_t length)
 {
   uint16_t i;
+  uint16_t copy_len;
   uint32_t sum = 0;
   uint32_t adc_value;
   uint32_t voltage_mv;
@@ -284,8 +384,59 @@ static void process_adc_block(uint16_t *buffer, uint16_t length)
   }
 
   adc_value = sum / length;
+  copy_len = length > UI_WAVE_SAMPLES ? UI_WAVE_SAMPLES : length;
+
+  for (i = 0; i < copy_len; i++)
+  {
+    waveform_buf[i] = buffer[i];
+  }
+
+  while (copy_len < UI_WAVE_SAMPLES)
+  {
+    waveform_buf[copy_len++] = (uint16_t)adc_value;
+  }
+
+  analyze_spectrum(waveform_buf, UI_WAVE_SAMPLES, adc_value);
   voltage_mv = (adc_value * ADC_REF_MV + (ADC_FULL_SCALE / 2U)) / ADC_FULL_SCALE;
   gui_update(adc_value, voltage_mv);
+}
+
+static void analyze_spectrum(uint16_t *samples, uint16_t length, uint32_t mean)
+{
+  uint8_t i;
+  static const int32_t coeffs_q15[UI_SPECTRUM_BINS] = {
+    62328, 53020, 38521, 20264, 0, -20264, -38521, -53020
+  };
+
+  for (i = 0; i < UI_SPECTRUM_BINS; i++)
+  {
+    spectrum_bins[i] = goertzel_power(samples, length, mean, coeffs_q15[i]);
+  }
+}
+
+static uint32_t goertzel_power(uint16_t *samples, uint16_t length, uint32_t mean, int32_t coeff_q15)
+{
+  uint16_t i;
+  int32_t q0;
+  int32_t q1 = 0;
+  int32_t q2 = 0;
+  int64_t power;
+
+  for (i = 0; i < length; i++)
+  {
+    q0 = (int32_t)samples[i] - (int32_t)mean + (int32_t)(((int64_t)coeff_q15 * q1) >> 15) - q2;
+    q2 = q1;
+    q1 = q0;
+  }
+
+  power = (int64_t)q1 * q1 + (int64_t)q2 * q2 - (((int64_t)coeff_q15 * q1 * q2) >> 15);
+
+  if (power < 0)
+  {
+    power = 0;
+  }
+
+  return (uint32_t)(power >> 8);
 }
 
 void HAL_ADC_ConvHalfCpltCallback(ADC_HandleTypeDef *hadc)
@@ -303,6 +454,7 @@ void HAL_ADC_ConvCpltCallback(ADC_HandleTypeDef *hadc)
     adc_dma_full_ready = 1;
   }
 }
+
 /* USER CODE END 4 */
 
 /**
