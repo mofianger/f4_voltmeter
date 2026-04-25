@@ -44,7 +44,7 @@
 #define ADC_DMA_BUF_LEN         200U
 #define ADC_SAMPLE_RATE_HZ      1000U
 #define UI_WAVE_SAMPLES         100U
-#define UI_SPECTRUM_BINS        8U
+#define UI_SPECTRUM_BINS        9U
 #define UI_BG                   WHITE
 #define UI_TEXT                 DARKBLUE
 #define UI_MUTED                GRAYBLUE
@@ -99,7 +99,8 @@ static void gui_draw_spectrum(uint32_t *bins, uint8_t bin_count);
 static void gui_draw_info(uint32_t adc_value);
 static void process_adc_block(uint16_t *buffer, uint16_t length);
 static void analyze_spectrum(uint16_t *samples, uint16_t length, uint32_t mean);
-static uint32_t goertzel_power(uint16_t *samples, uint16_t length, uint32_t mean, int32_t coeff_q15);
+static uint32_t goertzel_magnitude(uint16_t *samples, uint16_t length, uint32_t mean, int32_t coeff_q15);
+static uint32_t isqrt64(uint64_t value);
 
 /* USER CODE END PFP */
 
@@ -238,9 +239,9 @@ static void gui_init(void)
   lcd_show_string(238, 8, 72, 16, 16, "1kSa/s", WHITE);
 
   lcd_show_string(12, 39, 60, 16, 16, "Voltage", UI_TEXT);
-  lcd_show_string(12, 77, 90, 12, 12, "Input Range", UI_MUTED);
-  lcd_show_string(BAR_X, BAR_Y + BAR_HEIGHT + 2, 40, 12, 12, "0V", UI_MUTED);
-  lcd_show_string(BAR_X + BAR_WIDTH - 28, BAR_Y + BAR_HEIGHT + 2, 36, 12, 12, "3.3V", UI_MUTED);
+  lcd_show_string(198, 34, 90, 12, 12, "Input Range", UI_MUTED);
+  lcd_show_string(198, 48, 28, 12, 12, "0V", UI_MUTED);
+  lcd_show_string(270, 48, 38, 12, 12, "3.3V", UI_MUTED);
   lcd_draw_rectangle(BAR_X - 1, BAR_Y - 1, BAR_X + BAR_WIDTH, BAR_Y + BAR_HEIGHT, UI_MUTED);
 
   lcd_show_string(WAVE_X, WAVE_Y - 16, 74, 12, 12, "Waveform", UI_TEXT);
@@ -354,7 +355,11 @@ static void gui_draw_spectrum(uint32_t *bins, uint8_t bin_count)
     if (bar_h > 0U)
     {
       x = SPEC_X + 6U + i * bar_w;
-      lcd_fill(x, SPEC_Y + SPEC_H - 1U - bar_h, x + bar_w - 3U, SPEC_Y + SPEC_H - 2U, i == 0U ? UI_WARN : UI_BAR);
+            lcd_fill(x,
+               SPEC_Y + SPEC_H - 1U - bar_h,
+               x + bar_w - 3U,
+               SPEC_Y + SPEC_H - 2U,
+               i == 0U ? UI_ACCENT : (i == 1U ? UI_WARN : UI_BAR));
     }
   }
 }
@@ -404,23 +409,31 @@ static void process_adc_block(uint16_t *buffer, uint16_t length)
 static void analyze_spectrum(uint16_t *samples, uint16_t length, uint32_t mean)
 {
   uint8_t i;
-  static const int32_t coeffs_q15[UI_SPECTRUM_BINS] = {
+  static const int32_t coeffs_q15[UI_SPECTRUM_BINS - 1U] = {
     62328, 53020, 38521, 20264, 0, -20264, -38521, -53020
   };
 
-  for (i = 0; i < UI_SPECTRUM_BINS; i++)
+  spectrum_bins[0] = mean;
+
+  for (i = 1; i < UI_SPECTRUM_BINS; i++)
   {
-    spectrum_bins[i] = goertzel_power(samples, length, mean, coeffs_q15[i]);
+    spectrum_bins[i] = goertzel_magnitude(samples, length, mean, coeffs_q15[i - 1U]);
   }
 }
 
-static uint32_t goertzel_power(uint16_t *samples, uint16_t length, uint32_t mean, int32_t coeff_q15)
+static uint32_t goertzel_magnitude(uint16_t *samples, uint16_t length, uint32_t mean, int32_t coeff_q15)
 {
   uint16_t i;
   int32_t q0;
   int32_t q1 = 0;
   int32_t q2 = 0;
   int64_t power;
+  uint32_t magnitude;
+
+  if (length == 0U)
+  {
+    return 0;
+  }
 
   for (i = 0; i < length; i++)
   {
@@ -431,12 +444,41 @@ static uint32_t goertzel_power(uint16_t *samples, uint16_t length, uint32_t mean
 
   power = (int64_t)q1 * q1 + (int64_t)q2 * q2 - (((int64_t)coeff_q15 * q1 * q2) >> 15);
 
-  if (power < 0)
+  if (power <= 0)
   {
-    power = 0;
+    return 0;
   }
 
-  return (uint32_t)(power >> 8);
+  magnitude = isqrt64((uint64_t)power);
+  return (2U * magnitude) / length;
+}
+
+static uint32_t isqrt64(uint64_t value)
+{
+  uint64_t bit = 1ULL << 62;
+  uint64_t result = 0;
+
+  while (bit > value)
+  {
+    bit >>= 2;
+  }
+
+  while (bit != 0U)
+  {
+    if (value >= result + bit)
+    {
+      value -= result + bit;
+      result = (result >> 1) + bit;
+    }
+    else
+    {
+      result >>= 1;
+    }
+
+    bit >>= 2;
+  }
+
+  return (uint32_t)result;
 }
 
 void HAL_ADC_ConvHalfCpltCallback(ADC_HandleTypeDef *hadc)
