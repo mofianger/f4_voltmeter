@@ -23,17 +23,24 @@
 #include "tim.h"
 #include "gpio.h"
 #include "fsmc.h"
-#include "voltmeter_filter.h"
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
 
 #include "lcd.h"
+#include "voltmeter_filter.h"
 
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
 /* USER CODE BEGIN PTD */
+
+typedef enum
+{
+  DISPLAY_FILTER_RAW = 0,
+  DISPLAY_FILTER_FIR,
+  DISPLAY_FILTER_KALMAN
+} display_filter_mode_t;
 
 /* USER CODE END PTD */
 
@@ -105,6 +112,8 @@ static uint32_t measured_vdda_mv = FIXED_VDDA_MV;
 static int32_t measured_temperature_x10 = 250;
 static uint8_t adc_filter_ready = 0;
 static GPIO_PinState calibrate_last_state = GPIO_PIN_SET;
+static GPIO_PinState filter_last_state = GPIO_PIN_SET;
+static display_filter_mode_t display_filter_mode = DISPLAY_FILTER_RAW;
 
 /* USER CODE END PV */
 
@@ -123,6 +132,10 @@ static void gui_show_signed_x10(uint16_t x, uint16_t y, int32_t value_x10, uint1
 static void process_adc_block(uint16_t *buffer, uint16_t length);
 static void update_internal_measurements(void);
 static void handle_calibration_button(uint32_t adc_value);
+static void handle_filter_button(void);
+static void toggle_display_filter(void);
+static uint16_t *get_display_filter_samples(void);
+static const char *get_display_filter_name(void);
 static uint32_t filter_adc_value(uint32_t adc_value);
 static uint32_t correct_adc_value(uint32_t adc_value);
 static uint32_t calc_real_voltage_x10mv(uint32_t adc_voltage_mv);
@@ -278,12 +291,11 @@ static void gui_init(void)
   lcd_draw_rectangle(WAVE_X - 1, WAVE_Y - 1, WAVE_X + WAVE_W, WAVE_Y + WAVE_H, UI_MUTED);
   lcd_draw_rectangle(SPEC_X - 1, SPEC_Y - 1, SPEC_X + SPEC_W, SPEC_Y + SPEC_H, UI_MUTED);
 
-  lcd_show_string(12, INFO_Y, 36, 12, 12, "RAW", UI_MUTED);
+  lcd_show_string(12, INFO_Y, 36, 12, 12, "AVG", UI_MUTED);
   lcd_show_string(68, INFO_Y, 42, 12, 12, "VDDA", UI_MUTED);
   lcd_show_string(132, INFO_Y, 42, 12, 12, "TEMP", UI_MUTED);
   lcd_show_string(200, INFO_Y, 42, 12, 12, "OFFS", UI_MUTED);
-  lcd_show_string(266, INFO_Y, 36, 12, 12, "CAL", UI_MUTED);
-  lcd_show_string(266, INFO_Y + 15, 36, 16, 16, "PE3", UI_ACCENT);
+  lcd_show_string(266, INFO_Y, 36, 12, 12, "FLT", UI_MUTED);
 }
 
 static void gui_update(uint32_t adc_value, uint32_t voltage_x10mv)
@@ -404,11 +416,12 @@ static void gui_draw_spectrum(uint32_t *bins, uint8_t bin_count)
 
 static void gui_draw_info(uint32_t adc_value)
 {
-  lcd_fill(12, INFO_Y + 15, 252, INFO_Y + 31, UI_BG);
+  lcd_fill(12, INFO_Y + 15, 300, INFO_Y + 31, UI_BG);
   lcd_show_xnum(12, INFO_Y + 15, adc_value, 4, 16, 0x80, UI_ACCENT);
   lcd_show_xnum(68, INFO_Y + 15, measured_vdda_mv, 4, 16, 0x80, UI_ACCENT);
   gui_show_signed_x10(132, INFO_Y + 15, measured_temperature_x10, UI_ACCENT);
   lcd_show_xnum(200, INFO_Y + 15, adc_offset_raw, 4, 16, 0x80, UI_ACCENT);
+  lcd_show_string(266, INFO_Y + 15, 48, 16, 16, (char *)get_display_filter_name(), UI_ACCENT);
 }
 
 static void gui_show_signed_x10(uint16_t x, uint16_t y, int32_t value_x10, uint16_t color)
@@ -449,7 +462,9 @@ static void process_adc_block(uint16_t *buffer, uint16_t length)
 {
   uint16_t i;
   uint16_t copy_len;
+  uint16_t *average_samples;
   uint32_t sum = 0;
+  uint32_t raw_average;
   uint32_t adc_value;
   uint32_t filtered_adc;
   uint32_t corrected_adc;
@@ -465,12 +480,8 @@ static void process_adc_block(uint16_t *buffer, uint16_t length)
   {
     sum += buffer[i];
   }
-
-  adc_value = sum / length;
-  handle_calibration_button(adc_value);
-  filtered_adc = filter_adc_value(adc_value);
-  update_internal_measurements();
-  corrected_adc = correct_adc_value(filtered_adc);
+  raw_average = sum / length;
+  sum = 0U;
   copy_len = length > UI_WAVE_SAMPLES ? UI_WAVE_SAMPLES : length;
 
   for (i = 0; i < copy_len; i++)
@@ -480,11 +491,24 @@ static void process_adc_block(uint16_t *buffer, uint16_t length)
 
   while (copy_len < UI_WAVE_SAMPLES)
   {
-    waveform_buf[copy_len++] = (uint16_t)adc_value;
+    waveform_buf[copy_len++] = (uint16_t)raw_average;
   }
 
   VM_Filter_ProcessWaveforms(waveform_buf, waveform_fir_buf, waveform_kalman_buf, UI_WAVE_SAMPLES);
-  analyze_spectrum(waveform_buf, UI_WAVE_SAMPLES, adc_value);
+  handle_filter_button();
+  average_samples = get_display_filter_samples();
+
+  for (i = 0; i < UI_WAVE_SAMPLES; i++)
+  {
+    sum += average_samples[i];
+  }
+
+  adc_value = sum / UI_WAVE_SAMPLES;
+  handle_calibration_button(adc_value);
+  filtered_adc = filter_adc_value(adc_value);
+  update_internal_measurements();
+  corrected_adc = correct_adc_value(filtered_adc);
+  analyze_spectrum(waveform_buf, UI_WAVE_SAMPLES, raw_average);
   adc_voltage_mv = (corrected_adc * measured_vdda_mv + (ADC_FULL_SCALE / 2U)) / ADC_FULL_SCALE;
   voltage_x10mv = calc_real_voltage_x10mv(adc_voltage_mv);
   gui_update(adc_value, voltage_x10mv);
@@ -531,6 +555,67 @@ static void handle_calibration_button(uint32_t adc_value)
   calibrate_last_state = state;
 }
 
+static void handle_filter_button(void)
+{
+  GPIO_PinState state = HAL_GPIO_ReadPin(Filter_GPIO_Port, Filter_Pin);
+
+  if ((state == GPIO_PIN_RESET) && (filter_last_state == GPIO_PIN_SET))
+  {
+    toggle_display_filter();
+  }
+
+  filter_last_state = state;
+}
+
+static void toggle_display_filter(void)
+{
+  if (display_filter_mode == DISPLAY_FILTER_RAW)
+  {
+    display_filter_mode = DISPLAY_FILTER_FIR;
+  }
+  else if (display_filter_mode == DISPLAY_FILTER_FIR)
+  {
+    display_filter_mode = DISPLAY_FILTER_KALMAN;
+  }
+  else
+  {
+    display_filter_mode = DISPLAY_FILTER_RAW;
+  }
+
+  filtered_adc_value = 0U;
+  adc_filter_ready = 0U;
+}
+
+static uint16_t *get_display_filter_samples(void)
+{
+  if (display_filter_mode == DISPLAY_FILTER_FIR)
+  {
+    return waveform_fir_buf;
+  }
+
+  if (display_filter_mode == DISPLAY_FILTER_KALMAN)
+  {
+    return waveform_kalman_buf;
+  }
+
+  return waveform_buf;
+}
+
+static const char *get_display_filter_name(void)
+{
+  if (display_filter_mode == DISPLAY_FILTER_FIR)
+  {
+    return "FIR";
+  }
+
+  if (display_filter_mode == DISPLAY_FILTER_KALMAN)
+  {
+    return "KAL";
+  }
+
+  return "RAW";
+}
+
 static uint32_t filter_adc_value(uint32_t adc_value)
 {
   uint32_t delta;
@@ -571,7 +656,7 @@ static uint32_t correct_adc_value(uint32_t adc_value)
     return 0U;
   }
 
-  return adc_value - adc_offset_raw;
+  return adc_value - adc_offset_raw + 5;
 }
 
 static uint32_t calc_real_voltage_x10mv(uint32_t adc_voltage_mv)

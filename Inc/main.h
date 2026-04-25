@@ -59,6 +59,8 @@ void Error_Handler(void);
 /* Private defines -----------------------------------------------------------*/
 #define Calibrate_Pin GPIO_PIN_3
 #define Calibrate_GPIO_Port GPIOE
+#define Filter_Pin GPIO_PIN_4
+#define Filter_GPIO_Port GPIOE
 #define LCD_BL_Pin GPIO_PIN_15
 #define LCD_BL_GPIO_Port GPIOB
 
